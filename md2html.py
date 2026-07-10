@@ -136,27 +136,6 @@ img {
     box-shadow: 0 2px 12px rgba(30, 80, 180, 0.15);
     margin: 0.5em 0;
 }
-
-.toc {
-    background: #eef5ff;
-    border: 1px solid #bad4f5;
-    border-radius: 8px;
-    padding: 20px 28px;
-    margin: 1.5em 0 2em;
-    display: inline-block;
-    min-width: 260px;
-}
-
-.toc-title {
-    font-weight: 700;
-    color: #1a56b0;
-    margin-bottom: 10px;
-    font-size: 1em;
-}
-
-.toc ul { margin: 0; padding-left: 1.2em; }
-.toc li { margin: 4px 0; }
-.toc a { color: #2370c8; font-size: 0.92em; }
 """
 
 
@@ -200,13 +179,29 @@ def inline(text):
     # Restore code spans
     for i, code in enumerate(code_spans):
         text = text.replace(f'\x00CODE{i}\x00', code)
+
+    # Unescape backslash-escaped pipes (and other common punctuation) outside code spans
+    text = re.sub(r'\\([|\\`*_{}\[\]()#+\-.!])', r'\1', text)
     return text
+
+
+def split_table_row(line):
+    """Split a Markdown table row on '|', keeping escaped '\\|' as a literal pipe."""
+    # Trim leading/trailing pipes and whitespace
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|") and not line.endswith("\\|"):
+        line = line[:-1]
+    # Split on unescaped '|'
+    cells = re.split(r'(?<!\\)\|', line)
+    # Unescape '\|' -> '|' inside each cell
+    return [c.replace(r'\|', '|').strip() for c in cells]
 
 
 def md_to_html(md_text):
     lines = md_text.splitlines()
     html_parts = []
-    toc_entries = []
     i = 0
     in_list = None   # 'ul' or 'ol'
     in_code = False
@@ -218,17 +213,6 @@ def md_to_html(md_text):
         if in_list:
             html_parts.append(f"</{in_list}>")
             in_list = None
-
-    slug_counter = {}
-
-    def make_slug(text):
-        raw = re.sub(r'<[^>]+>', '', text).strip().lower()
-        raw = re.sub(r'[^\w一-鿿\- ]+', '', raw)
-        slug = re.sub(r'[\s]+', '-', raw).strip('-')
-        slug_counter[slug] = slug_counter.get(slug, 0) + 1
-        if slug_counter[slug] > 1:
-            slug = f"{slug}-{slug_counter[slug] - 1}"
-        return slug
 
     while i < len(lines):
         line = lines[i]
@@ -259,10 +243,7 @@ def md_to_html(md_text):
             close_list()
             level = len(m.group(1))
             text = inline(escape_html(m.group(2)))
-            slug = make_slug(text)
-            if level <= 3:
-                toc_entries.append((level, text, slug))
-            html_parts.append(f'<h{level} id="{slug}">{text}</h{level}>')
+            html_parts.append(f'<h{level}>{text}</h{level}>')
             i += 1
             continue
 
@@ -273,14 +254,14 @@ def md_to_html(md_text):
             i += 1
             continue
 
-        # Table
-        if "|" in line and i + 1 < len(lines) and re.match(r'^[\|\s\-:]+$', lines[i + 1]):
+        # Table — must contain an unescaped '|', and next line must be a separator row
+        if re.search(r'(?<!\\)\|', line) and i + 1 < len(lines) and re.match(r'^[\|\s\-:]+$', lines[i + 1]):
             close_list()
-            header_cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            header_cells = split_table_row(line)
             i += 2  # skip separator
             rows = []
-            while i < len(lines) and "|" in lines[i]:
-                rows.append([c.strip() for c in lines[i].strip().strip("|").split("|")])
+            while i < len(lines) and re.search(r'(?<!\\)\|', lines[i]):
+                rows.append(split_table_row(lines[i]))
                 i += 1
             thead = "".join(f"<th>{inline(escape_html(c))}</th>" for c in header_cells)
             tbody = "".join(
@@ -333,22 +314,7 @@ def md_to_html(md_text):
 
     close_list()
 
-    # Build TOC
-    toc_html = ""
-    if toc_entries:
-        toc_items = []
-        for level, text, slug in toc_entries:
-            indent = "  " * (level - 1)
-            toc_items.append(f'{indent}<li><a href="#{slug}">{text}</a></li>')
-        toc_html = (
-            '<div class="toc">'
-            '<div class="toc-title">目录</div>'
-            '<ul>' + "\n".join(toc_items) + "</ul>"
-            "</div>"
-        )
-
-    body = toc_html + "\n".join(html_parts)
-    return body
+    return "\n".join(html_parts)
 
 
 def convert(md_path: Path, out_path: Path):
